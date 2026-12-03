@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "dg": {
+      "command": "/ABSOLUTE/PATH/TO/node",
+      "args": [
+        "/ABSOLUTE/PATH/TO/goldenshare/lake_console/hermes/server.cjs"
+      ]
+    }
+  }
+}
