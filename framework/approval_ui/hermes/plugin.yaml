@@ -1,0 +1,4 @@
+name: skill-release-review
+version: "0.1.0"
+description: "Review Skill release proposals and record local human decisions."
+kind: standalone

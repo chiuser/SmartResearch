@@ -469,7 +469,7 @@ class Workflow:
             )
         return receipt
 
-    def show(self, proposal_id: str) -> dict:
+    def show(self, proposal_id: str, *, reviewer: str | None = None) -> dict:
         with self._transaction() as db:
             row = dict(self._proposal(db, proposal_id))
             data = {**row, "patch": row["patch"].decode()}
@@ -484,6 +484,15 @@ class Workflow:
                 )
             ]
             data["cases"] = [self._case_view(case) for case in self._cases(db, proposal_id)]
+            if reviewer is not None:
+                stage = {"proposed": "candidate", "awaiting_release": "release"}.get(row["status"])
+                data["review"] = None if stage is None else {
+                    "stage": stage,
+                    "options": {
+                        decision: hashlib.sha256(self._decision_payload(row, stage, decision, reviewer)).hexdigest()
+                        for decision in ("approve", "reject")
+                    },
+                }
         return data
 
     def list_proposals(self) -> list[dict]:
