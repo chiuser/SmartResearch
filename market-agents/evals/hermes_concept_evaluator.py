@@ -138,8 +138,8 @@ if __name__ == "__main__":
     try:
         settings = json.loads((base / "control.json").read_bytes())
         request = json.load(sys.stdin)
-        if settings["skill"] != "concept-review" or request["skill"] != settings["skill"]:
-            raise ValueError("This is the concept-review evaluation connector.")
+        if request["skill"] != settings["skill"]:
+            raise ValueError("The evaluation request must target the registered Skill.")
         if action == "discover":
             result = discover(base, request)
         elif action == "evaluate":

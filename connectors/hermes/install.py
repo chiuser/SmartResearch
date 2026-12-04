@@ -10,73 +10,39 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bridge import Bridge, write_file
+from skill_release.workflow import freeze_plan
 
 JOB = "SmartResearch Skill release"
-HISTORICAL = (
-    ("2026-12-01", ("BK0816.DC", "BK0578.DC", "BK0890.DC", "BK1787.DC"), (
-        ("BK0578.DC", ("920505.BJ", "920061.BJ", "301141.SZ")),
-        ("BK0890.DC", ("688260.SH", "002585.SZ", "600549.SH")),
-        ("BK1787.DC", ("300618.SZ", "301219.SZ", "000657.SZ")),
-    )),
-    ("2026-12-02", ("BK0995.DC", "BK0885.DC", "BK1013.DC", "BK1130.DC", "BK1781.DC"), (
-        ("BK0995.DC", ("300366.SZ", "300541.SZ", "688636.SH")),
-        ("BK1130.DC", ("920564.BJ", "300287.SZ", "300053.SZ")),
-        ("BK1781.DC", ("920092.BJ", "920564.BJ", "300366.SZ")),
-    )),
-)
+SKILL = "biz_concept_review"
 
 
 def run(*args, cwd=None):
     return subprocess.run(args, cwd=cwd, check=True, capture_output=True).stdout
 
 
-def historical_cases(facts):
-    snapshots = json.loads(facts.read_bytes())["sessions"]
-    columns = ("code", "name", "pct_change", "traded", "up", "down", "limit_up",
-               "amount_change", "volume_share", "previous_volume_share", "top_stocks")
-    cases = []
-    for day, codes, rankings in HISTORICAL:
-        session = snapshots[day]
-        for board, stocks in rankings:
-            actual = [s["code"] for s in session["boards"][board]["top_stocks"]][:3]
-            if list(stocks) != actual:
-                raise RuntimeError(f"Stored evaluation codes disagree with the replay snapshot for {board}: {actual}")
-        cases.append({
-            "id": f"replay-{day}",
-            "input": {
-                "facts": {
-                    "report_date": day, "previous_date": session["previous_date"],
-                    "candidate_boards": [
-                        {key: session["boards"][code][key] for key in columns} for code in codes
-                    ],
-                },
-                "expected": [{"code": code, "stocks": list(stocks)} for code, stocks in rankings],
-            },
-        })
-    return cases
-
-
 def seed_repository(directory, installed):
     with TemporaryDirectory(prefix="skill-release-seed-") as tmp:
         source = Path(tmp)
         run("git", "init", "-q", "-b", "skills", cwd=source)
-        target = source / "skills/concept-review/SKILL.md"
+        target = source / "skills" / SKILL / "SKILL.md"
         target.parent.mkdir(parents=True)
         target.write_bytes(installed.read_bytes())
-        run("git", "add", "--", "skills/concept-review/SKILL.md", cwd=source)
+        run("git", "add", "--", str(target.relative_to(source)), cwd=source)
         run("git", "-c", "user.name=SmartResearch", "-c", "user.email=skill-release@local",
-            "commit", "-qm", "Snapshot installed concept-review Skill", cwd=source)
+            "commit", "-qm", f"Snapshot installed {SKILL} Skill", cwd=source)
         run("git", "clone", "--bare", "-q", str(source), str(directory / "skills.git"))
 
 
-def setup(profile, source, repo, schedule_job):
+def setup(profile, source, repo, schedule_job, historical_cases=None):
     config_path = profile / "config.yaml"
-    installed = profile / "skills/concept-review/SKILL.md"
+    root = profile / "skill-release"
+    skill = json.loads((root / "control.json").read_bytes())["skill"] if root.exists() else SKILL
+    installed = profile / "skills" / skill / "SKILL.md"
     live = profile / "runtime/active_sessions.json"
     if live.exists() and json.loads(live.read_text()).get("entries"):
         raise RuntimeError("Finish the current Hermes turn before enabling this connector.")
     if not installed.is_file() or installed.is_symlink():
-        raise RuntimeError("Expected an installed concept-review Skill.")
+        raise RuntimeError(f"Expected an installed {skill} Skill.")
     os.environ["HERMES_HOME"] = str(profile)
     sys.path.insert(0, str(source))
     from ruamel.yaml import YAML
@@ -89,9 +55,10 @@ def setup(profile, source, repo, schedule_job):
     parsed = yaml.load(old.decode())
     if parsed["model"]["provider"] != "deepseek":
         raise RuntimeError("This pilot uses the existing DeepSeek profile model.")
-    cases = historical_cases(repo / "market-agents/data/facts.json")
-    root = profile / "skill-release"
     if not root.exists():
+        if historical_cases is None:
+            raise RuntimeError("A new workflow requires --historical-cases.")
+        cases = json.loads(historical_cases.read_bytes())
         root.mkdir(mode=0o700)
         try:
             seed_repository(root, installed)
@@ -100,7 +67,7 @@ def setup(profile, source, repo, schedule_job):
             write_file(root / "config.before.yaml", old)
             write_file(root / "allowed-signers", b"# Add the operator's public signing key: operator ssh-ed25519 ...\n")
             control = {
-                "skill": "concept-review", "profile": str(profile), "hermes_source": str(source),
+                "skill": SKILL, "profile": str(profile), "hermes_source": str(source),
                 "python": sys.executable, "model": parsed["model"]["default"],
                 "arm_timeout_seconds": 300,
             }
@@ -108,13 +75,14 @@ def setup(profile, source, repo, schedule_job):
                 "name": f"{profile.name}-skill-release", "repository": "skills.git",
                 "database": "state.sqlite", "allowed_signers": "allowed-signers",
                 "release_ref": "refs/heads/skills",
-                "skills": {"concept-review": {
-                    "path": "skills/concept-review",
+                "skills": {SKILL: {
+                    "path": f"skills/{SKILL}",
                     "adapter": [sys.executable, "-B", str(repo/"market-agents/evals/hermes_concept_evaluator.py"), str(root)],
                     "timeout_seconds": 2 * control["arm_timeout_seconds"], "historical": cases, "future_minimum": 1,
                     "future_window_seconds": 604800,
                 }},
             }
+            freeze_plan(plan["skills"][SKILL])
             write_file(root / "control.json", json.dumps(control, indent=2).encode() + b"\n")
             write_file(root / "workflow.json", json.dumps(plan, indent=2).encode() + b"\n")
         except Exception:
@@ -166,11 +134,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--hermes-source", type=Path, required=True)
+    parser.add_argument("--historical-cases", type=Path, help="A vetted historical case JSON array for a new workflow.")
     parser.add_argument("--without-cron", action="store_true")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
-    print(json.dumps(setup(args.profile.resolve(), args.hermes_source.resolve(), repo, not args.without_cron),
-                     ensure_ascii=False, indent=2))
+    status = setup(args.profile.resolve(), args.hermes_source.resolve(), repo, not args.without_cron, args.historical_cases)
+    print(json.dumps(status, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
