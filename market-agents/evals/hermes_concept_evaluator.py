@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -65,14 +66,21 @@ def run_arm(settings, path, facts, revision):
         "<skill>\n" + skill.decode() + "\n</skill>\n\n<facts>\n"
         + json.dumps(facts, ensure_ascii=False) + "\n</facts>\n"
     )
+    hashes = {file.relative_to(path.parent).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+              for file in path.parent.rglob("*") if file.is_file()}
+    snapshot_hash = hashlib.sha256(json_bytes(hashes)).hexdigest() if len(hashes) > 1 else hashes["SKILL.md"]
     with TemporaryDirectory(prefix="smartresearch-eval-") as directory:
+        if len(hashes) > 1:
+            name = settings["skill"]
+            shutil.copytree(path.parent, Path(directory) / "skills" / name)
+            prompt += f"\n需要正文引用的参考文档时，用 skill_view 加载 {name} 对应的文件。"
         env = isolated_env(settings)
         env["HERMES_HOME"] = directory
         env["HERMES_INSTALL_STATE_DIR"] = str(Path(directory) / "install-state")
         (Path(directory) / "config.yaml").write_text(json.dumps({
             "model": {"default": settings["model"], "provider": "deepseek"},
             "mcp_servers": {},
-            "skills": {"project_discovery": False, "write_approval": True},
+            "skills": {"project_discovery": False, "write_approval": True, "inline_shell": False},
             "auxiliary": {"background_review": {"enabled": False}},
             "agent": {"run_budget_seconds": settings["arm_timeout_seconds"]},
         }))
@@ -92,7 +100,7 @@ def run_arm(settings, path, facts, revision):
         boards = output["boards"]
     except (IndexError, KeyError, TypeError, ValueError):
         boards = None
-    return {"revision": revision, "sha256": hashlib.sha256(skill).hexdigest(), "boards": boards}
+    return {"revision": revision, "sha256": snapshot_hash, "boards": boards}
 
 
 def evaluate(control_dir, settings, request, runner=run_arm):

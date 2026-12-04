@@ -77,6 +77,10 @@ class GitStore:
         self.git("update-ref", f"refs/skill-release/candidates/{proposal}", commit, "")
         return commit
 
+    def snapshot(self, version: str, scope: PurePosixPath) -> dict:
+        return {path: (self.git("cat-file", "blob", oid), executable)
+                for path, oid, executable in self._files(version, scope)}
+
     def export(self, version: str, scope: PurePosixPath, destination: Path) -> None:
         for path, oid, executable in self._files(version, scope):
             target = destination / path

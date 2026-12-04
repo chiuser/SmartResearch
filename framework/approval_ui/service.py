@@ -60,11 +60,12 @@ class MacSigner:
 
 
 class ApprovalService:
-    def __init__(self, config_file, signer):
+    def __init__(self, config_file, signer, native=None):
         self.config_file = config_file
         self.root = config_file.parent
         self.flow = Workflow(config_file)
         self.signer = signer
+        self.native = native
         self.key_info = self.root / "approval-macos.json"
 
     def key_state(self):
@@ -106,6 +107,7 @@ class ApprovalService:
         priority = {"awaiting_release": 0, "proposed": 1, "historical": 2, "future": 2}
         return {
             "key_state": self.key_state(),
+            "native_writes": self.native.native_queue() if self.native else [],
             "proposals": sorted(proposals, key=lambda item: priority.get(item["status"], 3)),
         }
 
@@ -135,6 +137,8 @@ class ApprovalService:
                 "deadline", "receipt", "review")
         return {
             **{key: row[key] for key in keys},
+            "native_sources": [value.split(":")[1] for value in row["evidence"]
+                               if re.fullmatch(r"hermes-pending:[0-9a-f]{8}:[0-9a-f]{64}", value)],
             "plan": {
                 "historical": [case["id"] for case in plan["historical"]],
                 "future_minimum": plan["future_minimum"],

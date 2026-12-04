@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bridge import Bridge, write_file
+from bridge import Bridge, installed_snapshot, write_file
 from skill_release.workflow import freeze_plan
 
 JOB = "SmartResearch Skill release"
@@ -24,9 +24,13 @@ def seed_repository(directory, installed):
     with TemporaryDirectory(prefix="skill-release-seed-") as tmp:
         source = Path(tmp)
         run("git", "init", "-q", "-b", "skills", cwd=source)
-        target = source / "skills" / SKILL / "SKILL.md"
-        target.parent.mkdir(parents=True)
-        target.write_bytes(installed.read_bytes())
+        target = source / "skills" / SKILL
+        for relative, (content, executable) in installed_snapshot(installed.parent).items():
+            file = target / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(content)
+            if executable:
+                file.chmod(0o755)
         run("git", "add", "--", str(target.relative_to(source)), cwd=source)
         run("git", "-c", "user.name=SmartResearch", "-c", "user.email=skill-release@local",
             "commit", "-qm", f"Snapshot installed {SKILL} Skill", cwd=source)

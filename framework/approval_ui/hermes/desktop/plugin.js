@@ -10,7 +10,8 @@ const statusText = {
   awaiting_release: '待批准发布', approved: '等待发布', publishing: '发布中',
   published: '已发布', rejected: '已拒绝', failed: '验证失败', expired: '验证过期',
   stale: '基线已变更', pending: '证据不足或待执行', pass: '通过', fail: '失败',
-  inconclusive: '证据不足',
+  inconclusive: '证据不足', native_waiting: '等待导入', native_blocked: '原始提案待处理',
+  native_imported: '已转为正式提案', native_unreadable: '原始提案无法读取', native_rejected: '原始提案已退回',
 }
 const labels = { baseline: '正式版', candidate: '候选版' }
 const surface = {
@@ -21,7 +22,7 @@ const muted = { color: 'var(--ui-text-secondary)', margin: '4px 0' }
 
 function showTime(value) {
   if (!value) return ''
-  return new Date(value).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+  return new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 function status(name) {
@@ -88,6 +89,7 @@ function Proposal({ item, ready, busy, submit }) {
       h('p', { style: { margin: '10px 0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, item.reason),
       h('p', { style: muted }, '正式版 ', h('code', { title: item.base }, item.base.slice(0, 12)),
         '　候选版 ', h('code', { title: item.candidate }, item.candidate.slice(0, 12))),
+      item.native_sources?.length > 0 && h('p', { style: muted }, 'Hermes 原生提案 ', item.native_sources.join('、')),
       item.receipt && h('p', { style: muted }, 'Git 已发布 ', showTime(item.receipt.published_at)),
     ),
     h('section', { style: surface },
@@ -111,6 +113,30 @@ function Proposal({ item, ready, busy, submit }) {
     h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
       action('拒绝', () => submit('reject'), { disabled: busy || !ready }),
       action(busy ? '等待系统确认…' : button, () => submit('approve'), { primary: true, disabled: busy || !ready }))),
+  )
+}
+
+
+function NativeWrite({ item, busy, reject }) {
+  const [confirm, setConfirm] = useState(false)
+  return h('article', { style: { display: 'grid', gap: 12, minWidth: 0 } },
+    h('section', { style: surface },
+      h('h2', { style: { fontSize: 20, margin: '0 0 5px' } }, 'Hermes 原始提案 ', item.id),
+      h('p', { style: muted }, status(item.status), ' · ', showTime(item.proposed_at)),
+      h('p', { style: { overflowWrap: 'anywhere' } }, item.summary),
+      item.reason && h('p', { role: 'status' }, item.reason),
+      item.proposal && h('p', { style: muted }, '正式提案 ', item.proposal)),
+    item.patch && h('section', { style: surface }, h('h3', null, '待导入差异'), h(Diff, { patch: item.patch })),
+    item.payload && h('section', { style: surface },
+      h('h3', { style: { margin: '0 0 8px', fontSize: 15 } }, '原始操作'),
+      jsonPreview(item.payload)),
+    item.status !== 'native_imported' && item.fingerprint && h('section', { style: surface },
+      confirm
+        ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' } },
+            h('span', { style: muted }, '退回后会保留原始记录。'),
+            action('取消', () => setConfirm(false), { disabled: busy }),
+            action('确认退回', reject, { primary: true, disabled: busy }))
+        : action('退回原始提案', () => setConfirm(true), { disabled: busy })),
   )
 }
 
@@ -144,15 +170,19 @@ function ReviewScreen({ profile, connected, rest }) {
         if (current.error) throw new Error(current.error)
         if (!active || route !== epoch()) return
         setQueue(current)
-        const id = current.proposals.some(item => item.id === selected)
-          ? selected : current.proposals[0]?.id ?? null
+        const nativeWrites = current.native_writes ?? []
+        const items = [...current.proposals, ...nativeWrites]
+        const id = items.some(item => item.id === selected) ? selected : items[0]?.id ?? null
         if (id !== selected) {
           select(id)
           setEntry(null)
         } else if (id) {
-          const detail = await rest('/proposal/' + encodeURIComponent(id) + '?scope=' + encodeURIComponent(current.scope))
+          const nativeItem = nativeWrites.find(item => item.id === id)
+          const endpoint = nativeItem ? '/native/' : '/proposal/'
+          const detail = nativeItem?.status === 'native_unreadable' ? nativeItem
+            : await rest(endpoint + encodeURIComponent(id) + '?scope=' + encodeURIComponent(current.scope))
           if (detail.error) throw new Error(detail.error)
-          if (active && route === epoch()) setEntry(detail)
+          if (active && route === epoch()) setEntry({ ...detail, native: Boolean(nativeItem) })
         }
       } catch (err) {
         if (active && route === epoch()) setError(String(err.message ?? err))
@@ -177,11 +207,14 @@ function ReviewScreen({ profile, connected, rest }) {
       if (method === 'decide') Object.assign(args, {
         proposal: entry.id, stage: entry.review.stage, decision, reviewed: entry.review.options[decision],
       })
+      if (method === 'native/reject') Object.assign(args, {
+        id: entry.id, fingerprint: entry.fingerprint,
+      })
       const result = await rest('/' + method, { method: 'POST', body: args, timeoutMs: confirmationTimeout })
       if (result.error) throw new Error(result.error)
       if (route !== epoch()) return
       setNotice(method === 'enroll' ? '本机签名已绑定。' : status(result.status) + '。')
-      if (method === 'decide') setEntry(null)
+      if (method !== 'enroll') setEntry(null)
     } catch (err) {
       if (route === epoch()) setError(String(err.message ?? err))
     } finally {
@@ -191,6 +224,7 @@ function ReviewScreen({ profile, connected, rest }) {
     }
   }
 
+  const entries = [...(queue?.proposals ?? []), ...(queue?.native_writes ?? [])]
   const ready = queue?.key_state === 'ready'
   const keyMessages = {
     unbound: '首次使用需绑定本机签名身份。之后每次审批只需确认系统提示。',
@@ -212,22 +246,23 @@ function ReviewScreen({ profile, connected, rest }) {
     h('span', null, keyMessages[queue.key_state]),
     queue.key_state === 'unbound' && action(busy ? '等待系统确认…' : '绑定本机签名',
       () => operate('enroll'), { primary: true, disabled: busy })),
-  queue && !queue.proposals.length && h('p', { style: surface }, '暂无 Skill 补丁提案。'),
-  queue?.proposals.length > 0 && h('div', { style: {
+  queue && !entries.length && h('p', { style: surface }, '暂无 Skill 补丁提案。'),
+  entries.length > 0 && h('div', { style: {
     display: 'flex', gap: 12, alignItems: 'start', flexWrap: 'wrap',
   } },
     h('nav', { 'aria-label': '补丁提案', style: { ...surface, flex: '1 1 175px', maxWidth: 320, padding: 4 } },
-      queue.proposals.map(item => h('button', {
+      entries.map(item => h('button', {
         key: item.id, type: 'button', disabled: busy, 'aria-current': item.id === selected ? 'true' : undefined,
         onClick: () => { if (item.id !== selected) { setEntry(null); select(item.id) }; setError(''); setNotice('') },
         style: { display: 'block', width: '100%', textAlign: 'left', padding: '8px 10px',
           border: 0, borderRadius: 4, cursor: 'pointer', color: 'inherit', overflowWrap: 'anywhere',
           background: item.id === selected ? 'var(--ui-bg-hover)' : 'transparent' },
-      }, h('strong', null, item.skill), h('div', { style: muted }, status(item.status), ' · ', showTime(item.proposed_at))))),
+      }, h('strong', null, item.id.length === 8 ? 'Hermes ' + item.id : item.skill),
+      h('div', { style: muted }, status(item.status), ' · ', showTime(item.proposed_at))))),
     h('div', { style: { flex: '4 1 450px', minWidth: 0 } },
-      entry?.id === selected && h(Proposal, {
-        item: entry, ready, busy, submit: decision => operate('decide', decision),
-      }))),
+      entry?.id === selected && (entry?.native
+        ? h(NativeWrite, { key: entry.id, item: entry, busy, reject: () => operate('native/reject') })
+        : entry && h(Proposal, { item: entry, ready, busy, submit: decision => operate('decide', decision) })))),
   )
 }
 

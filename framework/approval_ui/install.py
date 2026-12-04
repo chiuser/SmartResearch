@@ -25,7 +25,7 @@ def write_file(path, content, mode):
             staging.unlink(missing_ok=True)
 
 
-def install(profile, hermes_source):
+def install(profile, hermes_source, reuse_signer=False):
     release = profile / "skill-release"
     if not (release / "workflow.json").is_file():
         raise RuntimeError("The target Profile requires an existing Skill release workflow.")
@@ -60,15 +60,20 @@ def install(profile, hermes_source):
     if PLUGIN in disabled:
         disabled.remove(PLUGIN)
 
-    with TemporaryDirectory(prefix="approval-ui-compile-") as directory:
-        temp = Path(directory)
-        executable = temp / "signer"
-        subprocess.run([
-            "/usr/bin/xcrun", "swiftc", "-module-cache-path", str(temp / "swift-cache"),
-            "-parse-as-library", str(HERE / "macos_signer.swift"), "-o", str(executable),
-        ], check=True)
-        capability = subprocess.check_output([str(executable), "available"]).strip() == b"true"
-        write_file(signer, executable.read_bytes(), 0o700)
+    if reuse_signer:
+        if not signer.is_file() or not (server / "installation.json").is_file():
+            raise RuntimeError("Reusing the signer requires a matching existing installation.")
+        capability = subprocess.check_output([str(signer), "available"]).strip() == b"true"
+    else:
+        with TemporaryDirectory(prefix="approval-ui-compile-") as directory:
+            temp = Path(directory)
+            executable = temp / "signer"
+            subprocess.run([
+                "/usr/bin/xcrun", "swiftc", "-module-cache-path", str(temp / "swift-cache"),
+                "-parse-as-library", str(HERE / "macos_signer.swift"), "-o", str(executable),
+            ], check=True)
+            capability = subprocess.check_output([str(executable), "available"]).strip() == b"true"
+            write_file(signer, executable.read_bytes(), 0o700)
     if config.read_bytes() != original:
         raise RuntimeError("The Hermes Profile configuration changed during compilation.")
     server.mkdir(parents=True, exist_ok=True)
@@ -96,8 +101,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--hermes-source", type=Path, required=True)
+    parser.add_argument("--reuse-signer", action="store_true", help="Update the panel without rebuilding the existing signer.")
     args = parser.parse_args()
-    print(json.dumps(install(args.profile.resolve(), args.hermes_source.resolve()), ensure_ascii=False))
+    print(json.dumps(install(args.profile.resolve(), args.hermes_source.resolve(), args.reuse_signer), ensure_ascii=False))
 
 
 if __name__ == "__main__":

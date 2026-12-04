@@ -70,11 +70,21 @@ PYTHONPATH=framework python3 -B -m skill_release --config "$CONTROL" decide \
 
 | 环节 | 实现与保护 |
 | --- | --- |
-| 候选入口 | `bridge.py` 只接收所登记 Skill 的单次 `patch`。旧文本须在安装版和正式 Git 基线中精确匹配一次。生成统一 diff，以原生待审 ID 和内容摘要关联候选。成功后把原记录转入控制目录。重启可按该关联恢复。批量写入、其他文件、模糊匹配或已漂移的基线保留待查，给出原因。 |
+| 候选入口 | 读取原生队列中的单次修改和有序批次。每批以同一已发布快照生成一个 Git diff，保留原生 ID 和内容摘要。可导入的提案自动进入第一次审批。 |
 | 双版本评估 | `market-agents/evals/hermes_concept_evaluator.py` 按框架接口运行。隔离会话只收到自己的冻结 Skill 文本和同一份事实输入。报告中保留实际送入的 Skill 内容摘要、输出与检查结果。用现有计划中冻结或新安装时显式提供的历史案例核对榜单及板块内个股。未来样本使用只读的 `future-cases/` 队列，需要真实的样本可用时间、事实输入及已确认的预期。缺样本保持等待。 |
 | 运行预算 | 每次只执行一个对照案例，由正式版和候选版各执行一次。单版本沿用现有工具 300 秒的调用上限作为初始运行预算，样本实测另行记录。成对执行总预算为两次单版运行合计 600 秒，小于 Hermes 本地脚本任务默认的 3600 秒。中断时复用框架已经持久化的样本，发行验收还要比较 Profile 文件和 Git 发布的文件。首轮配置采用框架 README 的一周示例窗口，待签署的计划列明未来样本下限。 |
 | 发布和恢复 | 发布后比对 Git 父版和当前 Profile 文件。只替换登记的 `SKILL.md`，遇到外部手工改动停止安装。使用同目录原子替换，保留旧版摘要与收据，重复运行可以补齐记录。新会话读回实际版本。 |
 | 权限范围 | 本地试接验证 Hermes 原生 Skill 写入会进入队列，审批仍需真实评审人私钥。运行身份与模型共用本机用户时，其他具备通用写入能力的工具仍需要独立进程权限或工具限制；这次接入不把 Profile 目录描述为系统级沙箱。 |
+
+### Hermes 原生批量提案
+
+现有发布框架负责两次批准、历史及未来验证和 Git 发布。Hermes 接入负责把原生操作转换成同一 Skill 目录内的文本差异。首批接入范围是对正文及参考 Markdown 的精确替换，以及新增参考 Markdown。替换必须命中一次。批次必须只涉及当前已登记 Skill，且安装内容与正式 Git 快照一致。以操作顺序更新内存快照，验证名称、正文和本地引用后才提交完整差异。创建、改名、删除或覆盖整份文件等操作保留待人工处理。
+
+审批页同时列出已转换提案和待处理的原始记录。待处理记录显示原生 ID、操作及未导入原因。“退回原始提案”会核对页面读到的内容摘要，把原记录移到控制目录的退回归档。两条已人工发现业务口径错误的旧记录在当前 Profile 按内容摘要登记为待人工处理。后续原生提案带原始证据进入原有签名流程。不同原生 ID 独立处理。
+
+安装前核对完整目录属于上一版或已发布版本。多文件发布在同一文件系统暂存完整候选目录，再原子交换目录。单个正文继续使用原子文件替换。安装收据写在验证目录读回后；如果交换成功而收据未写，下一轮读回一致后补记收据。原生记录须在候选持久化并核对原始字节后才归档。导入和退回使用同一个锁，重复扫描凭原生 ID 与内容摘要读取已有提案。
+
+本地验收使用安装中相同的 Hermes Python 和独立 Profile，使用测试签名和确定性评估器。每个原生记录只读其文件和登记 Skill 的 Git 快照；安装前后各核对一次完整 Skill 目录。领涨评估器将每版的参考文档与对应正文一起装入隔离会话，并把整份快照的摘要写进证据。无需启动行情查询、模型或真实审批。异常测试覆盖重复扫描、批次中间出错、路径越界、引用缺失、已安装文件漂移和收据中断。
 
 ## 验收与恢复
 
@@ -83,3 +93,10 @@ PYTHONPATH=framework python3 -B -m skill_release --config "$CONTROL" decide \
 3. 上线后回读当前有效配置、Cron 任务与 Profile 中的 Skill 版本。保留启用前配置快照。如需退出接入，用 `hermes --profile concept-blind cron pause 任务ID` 暂停该任务。保留待审记录和已签候选，再参考 `config.before.yaml` 恢复 `skills.write_approval` 原值。
 
 [Hermes 签审队列说明](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills#gating-agent-skill-writes-skillswrite_approval) · [脚本调度](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron#no-agent-mode-script-only-jobs)
+
+在 SmartResearch 根目录用已有 Hermes Python 跑接入测试。该测试复用框架的隔离 Git、签名和案例夹具。
+
+```sh
+HERMES_SOURCE="$HOME/.hermes/hermes-agent" PYTHONPATH="$PWD:$PWD/framework:$PWD/framework/tests" \
+  /path/to/hermes-python -B -m unittest discover -s connectors/hermes/tests
+```
